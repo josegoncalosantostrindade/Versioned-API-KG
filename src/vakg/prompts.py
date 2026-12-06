@@ -15,7 +15,7 @@ _OPEN_FENCE = re.compile(r"```[ \t]*[A-Za-z0-9_+-]*[ \t]*\n(.*)\Z", re.S)
 _DEFINED = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+([A-Za-z_]\w*)", re.M)
 
 
-def user_prompt(row: dict, docs: list[dict] | None = None) -> str:
+def user_prompt(row: dict, docs: list[dict] | None = None, changes: list[str] | None = None) -> str:
     lib, version = row["library"], row["version"]
     env = f"{lib}=={version}, Python {row['python_version']}"
     if row.get("additional_dependencies"):
@@ -25,6 +25,10 @@ def user_prompt(row: dict, docs: list[dict] | None = None) -> str:
         parts.append(f"Documentation retrieved from {lib} {version} (it may or may not be relevant):")
         for d in docs:
             parts += ["", f"### {d['path']}{d.get('signature', '')}", d["doc"]]
+        parts.append("")
+    if changes:
+        parts.append(f"Known API changes in {lib}, from its release notes (they may or may not be relevant):")
+        parts += [f"- {c}" for c in changes]
         parts.append("")
     parts += [
         f"Task: {row['problem'].strip()}",
@@ -40,9 +44,18 @@ def user_prompt(row: dict, docs: list[dict] | None = None) -> str:
     return "\n".join(parts)
 
 
-def messages(row: dict, docs: list[dict] | None = None) -> list[dict]:
+def messages(row: dict, docs: list[dict] | None = None, changes: list[str] | None = None) -> list[dict]:
     return [{"role": "system", "content": SYSTEM},
-            {"role": "user", "content": user_prompt(row, docs)}]
+            {"role": "user", "content": user_prompt(row, docs, changes)}]
+
+
+def repair_messages(row: dict, previous_answer: str, report: str) -> list[dict]:
+    """Second turn of B3: the model sees its own answer and the KG's report on it."""
+    follow_up = (f"{report}\n\n"
+                 "Using this report, return the corrected complete code in one ```python block. "
+                 "If the report shows no problem, return the code unchanged unless you are sure it is wrong.")
+    return messages(row) + [{"role": "assistant", "content": previous_answer},
+                            {"role": "user", "content": follow_up}]
 
 
 def extract_code(answer: str, starting_code: str = "") -> str:

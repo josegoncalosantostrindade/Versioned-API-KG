@@ -17,11 +17,16 @@ Knowledge and Language 2026/27 — José Gonçalo Trindade, Guilherme António B
 | 7. Generation (Qwen2.5-Coder-7B-Instruct, 4-bit, greedy) on a Colab T4 | `notebooks/generate_colab.ipynb` | `results/completions_<run>.jsonl` |
 | 8. Hidden tests (pass@1) + checker (invalid calls) | `python scripts/run_eval.py gold` / `b0` / `b1` | `results/eval_<run>.json` |
 | 9. Side-by-side table | `python scripts/compare_runs.py b0 b1` | Markdown table |
+| 10. Release notes → extraction prompts (O2) | `python scripts/changelog_prompts.py` | `data/prompts_cl.jsonl` |
+| 11. Extraction in Colab (`RUNS = ["cl"]`), then check against introspection and add to the KG | `python scripts/changelog_extract.py` | `kg/<lib>.changelog.nt`, `results/changelog_eval.json` |
+| 12. B2 (InsertPrompt with the extracted changes) and B3 (KG report → correction) prompts | `python scripts/make_prompts.py --only b2`, `python scripts/make_repair_prompts.py` | `data/prompts_b2.jsonl`, `prompts_b3.jsonl`, `prompts_b3nocl.jsonl` |
+| 13. Generation in Colab (`RUNS = ["b2", "b3", "b3nocl"]`) and evaluation | `run_eval.py b2`, `b3`, `b3nocl --fill-from b3` | `results/eval_<run>.json` |
+| 14. Calibration and the decision to consult the KG (O4) | `python scripts/uncertainty.py` | `results/uncertainty.json`, `results/figures/` |
 
 Setup:
 
 ```bash
-uv venv .venv -p 3.10 && uv pip install -p .venv/bin/python -e ".[dev]"
+uv venv .venv -p 3.10 && uv pip install -p .venv/bin/python -e ".[dev,analysis]"
 git clone https://github.com/mrcabbage972/GitChameleonBenchmark external/GitChameleonBenchmark
 .venv/bin/python -m vakg.envs --jobs 6   # ~5 min, needs uv
 .venv/bin/python -m vakg.kg              # ~30 s

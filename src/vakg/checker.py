@@ -66,7 +66,7 @@ class VersionView:
 
     def history(self, path: str) -> list:
         e = self.idx["entities"].get(path)
-        return e["versions"] if e else []
+        return [v for v in self.idx["versions"] if v in e["versions"]] if e else []
 
     # -- class members, following rdfs:subClassOf ----------------------------
     def lookup_member(self, cls: str, name: str, _seen=None) -> tuple[str, str | None]:
@@ -101,7 +101,8 @@ class VersionView:
         return names, var_kw
 
     def param_history(self, path: str, name: str) -> list:
-        return self.idx["params"].get(path, {}).get(name, [])
+        vs = self.idx["params"].get(path, {}).get(name, [])
+        return [v for v in self.idx["versions"] if v in vs]
 
 
 class _Resolver(ast.NodeVisitor):
@@ -112,6 +113,7 @@ class _Resolver(ast.NodeVisitor):
         self.types: dict[str, str] = {}   # local variable -> class path
         self.issues: list[Issue] = []
         self._reported: set = set()
+        self.used: dict[str, int] = {}    # resolved callables -> first line where they are called
 
     # -- imports and simple type inference ----------------------------------
     def _ours(self, path: str) -> bool:
@@ -252,6 +254,7 @@ class _Resolver(ast.NodeVisitor):
         resolved = self._resolved_quiet(full)
         if not resolved:
             return
+        self.used.setdefault(resolved, node.lineno)
         names, var_kw = self.v.params(resolved)
         if var_kw or not self.v.idx["params"].get(resolved):
             return  # accepts **kwargs, or no signature known
@@ -273,7 +276,8 @@ class _Resolver(ast.NodeVisitor):
             self.issues, self._reported = saved, saved_rep
 
 
-def check_code(code: str, library: str, version: str) -> list[Issue]:
+def analyse_code(code: str, library: str, version: str) -> tuple[list[Issue], dict[str, int]]:
+    """Issues, plus the library callables the code calls (path -> first line)."""
     view = VersionView(library, version)
     resolver = _Resolver(view, IMPORT_NAMES.get(library, library))
     tree = ast.parse(code)
@@ -282,7 +286,11 @@ def check_code(code: str, library: str, version: str) -> list[Issue]:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             resolver.visit(node)
     resolver.visit(tree)
-    return sorted(resolver.issues, key=lambda i: (i.line, i.symbol))
+    return sorted(resolver.issues, key=lambda i: (i.line, i.symbol)), resolver.used
+
+
+def check_code(code: str, library: str, version: str) -> list[Issue]:
+    return analyse_code(code, library, version)[0]
 
 
 def main() -> None:

@@ -41,6 +41,40 @@ class Corpus:
         return [{**self.docs[i], "score": round(score, 3)} for i, score in self.index.top(query, k)]
 
 
+def change_items(library: str, version: str) -> list[tuple[str, str]]:
+    """(path, sentence) for every API change of ``library`` in the KG, phrased for ``version``."""
+    from vakg.checker import VersionView
+    from vakg.report import change_notes
+    view = VersionView(library, version)
+    items = []
+    for path, changes in view.idx.get("changes", {}).items():
+        for param in {c.get("param") for c in changes}:
+            for note in change_notes(view, path, param):
+                items.append((path, note))
+    return items
+
+
+def write_b2(rows: list[dict], base, k: int) -> None:
+    """B2, InsertPrompt-style (Wang et al., ICSE 2025): before generation, the prompt lists the
+    API changes of the target library, from the release notes in the KG, that BM25 finds closest
+    to the task. Unlike Wang et al.'s hand-written list, these come from the LLM extraction (O2)."""
+    records, empty = [], 0
+    cache: dict = {}
+    for r in rows:
+        key = (r["library"], r["version"])
+        if key not in cache:
+            items = change_items(*key)
+            cache[key] = (items, BM25([tokenize(f"{p} {p} {t}") for p, t in items]) if items else None)
+        items, index = cache[key]
+        query = tokenize(r["problem"] + "\n" + r["starting_code"])
+        picked = [items[i][1] for i, _ in index.top(query, k)] if index else []
+        empty += not picked
+        records.append({**base(r), "run": "b2", "messages": messages(r, changes=picked), "changes": picked})
+    write("b2", records)
+    if empty:
+        print(f"  {empty} prompts without any change (no release notes in the KG for that library)")
+
+
 def write(name: str, records: list[dict]) -> None:
     out = ROOT / "data" / f"prompts_{name}.jsonl"
     with open(out, "w") as f:
@@ -53,11 +87,16 @@ def write(name: str, records: list[dict]) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--top-k", type=int, default=3, help="documentation entries per prompt (B1)")
-    ap.add_argument("--only", choices=["b0", "b1"], help="write only this baseline")
+    ap.add_argument("--top-k-changes", type=int, default=5, help="release-note changes per prompt (B2)")
+    ap.add_argument("--only", choices=["b0", "b1", "b2"],
+                    help="write only this baseline (b2 is never written by default: it needs the release notes in the KG)")
     args = ap.parse_args()
     rows = load_rows()
     base = lambda r: {"example_id": r["example_id"], "library": r["library"], "version": r["version"]}  # noqa: E731
 
+    if args.only == "b2":
+        write_b2(rows, base, args.top_k_changes)
+        return
     if args.only != "b1":
         write("b0", [{**base(r), "run": "b0", "messages": messages(r)} for r in rows])
     if args.only == "b0":

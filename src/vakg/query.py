@@ -52,6 +52,17 @@ SELECT ?path ?base WHERE { ?e vakg:path ?path ; rdfs:subClassOf ?b . ?b vakg:pat
 Q_EXTBASE = PREFIXES + """
 SELECT ?path ?base WHERE { ?e vakg:path ?path ; vakg:externalBase ?base . }"""
 
+# API changes extracted from release notes (kg/<lib>.changelog.nt, objective O2).
+Q_CHANGES = PREFIXES + """
+SELECT ?path ?type ?release ?status ?param ?rpath ?rname WHERE {
+  ?c a vakg:APIChange ; vakg:subject ?e ; vakg:changeType ?type ;
+     vakg:inRelease ?release ; vakg:verified ?status .
+  ?e vakg:path ?path .
+  OPTIONAL { ?c vakg:parameter ?param }
+  OPTIONAL { ?c vakg:replacement ?r . ?r vakg:path ?rpath }
+  OPTIONAL { ?c vakg:replacementName ?rname }
+}"""
+
 # Versions in release order.
 Q_VERSIONS = PREFIXES + """
 SELECT ?ver ?order WHERE { ?v a vakg:Version ; vakg:versionString ?ver ; vakg:order ?order . }
@@ -61,6 +72,8 @@ ORDER BY ?order"""
 def build_index(library: str) -> dict:
     g = Graph()
     g.parse(KG_DIR / f"{library}.nt", format="nt")
+    if (KG_DIR / f"{library}.changelog.nt").exists():
+        g.parse(KG_DIR / f"{library}.changelog.nt", format="nt")
     versions = [str(r.ver) for r in g.query(Q_VERSIONS)]
     entities: dict = defaultdict(lambda: {"kind": None, "versions": []})
     for r in g.query(Q_ENTITIES):
@@ -80,17 +93,28 @@ def build_index(library: str) -> dict:
     ext: dict = defaultdict(list)
     for r in g.query(Q_EXTBASE):
         ext[str(r.path)].append(str(r.base))
+    changes: dict = defaultdict(list)
+    for r in g.query(Q_CHANGES):
+        changes[str(r.path)].append({
+            "type": str(r.type), "release": str(r.release), "status": str(r.status),
+            "param": str(r.param) if r.param else None,
+            "replacement": str(r.rpath) if r.rpath else (str(r.rname) if r.rname else None)})
     return {"library": library, "versions": versions, "entities": dict(entities),
             "params": {k: dict(v) for k, v in params.items()}, "var_keyword": dict(varkw),
-            "alias": alias, "superclasses": dict(supers), "external_bases": dict(ext)}
+            "alias": alias, "superclasses": dict(supers), "external_bases": dict(ext),
+            "changes": dict(changes)}
 
 
 @lru_cache(maxsize=None)
 def load_index(library: str) -> dict:
     cache = KG_DIR / f"{library}.index.json"
-    ttl = KG_DIR / f"{library}.nt"
-    if cache.exists() and cache.stat().st_mtime >= ttl.stat().st_mtime:
-        return json.load(open(cache))
+    sources = [p for p in (KG_DIR / f"{library}.nt", KG_DIR / f"{library}.changelog.nt") if p.exists()]
+    newest = max(p.stat().st_mtime for p in sources)
+    if cache.exists() and cache.stat().st_mtime >= newest:
+        idx = json.load(open(cache))
+        if idx.get("sources") == [p.name for p in sources]:   # same files: the cache is current
+            return idx
     idx = build_index(library)
+    idx["sources"] = [p.name for p in sources]
     json.dump(idx, open(cache, "w"))
     return idx

@@ -182,6 +182,8 @@ def main() -> None:
     ap.add_argument("--timeout", type=int, default=120, help="seconds per problem")
     ap.add_argument("--libraries", default="", help="only these libraries, comma-separated")
     ap.add_argument("--envs-dir", default=str(ROOT / ".envs"))
+    ap.add_argument("--fill-from", help="take missing answers from results/completions_<this run>.jsonl "
+                                        "(e.g. b3nocl only regenerates the problems whose prompt differs from b3)")
     args = ap.parse_args()
     envs_dir = Path(args.envs_dir)
     rows = load_rows()
@@ -194,6 +196,11 @@ def main() -> None:
     else:
         path = ROOT / "results" / f"completions_{args.run}.jsonl"
         answers = {a["example_id"]: a["answer"] for a in map(json.loads, open(path))}
+        if args.fill_from:
+            base = ROOT / "results" / f"completions_{args.fill_from}.jsonl"
+            filled = {a["example_id"]: a["answer"] for a in map(json.loads, open(base))}
+            print(f"{len(answers)} answers from {path.name}, the rest from {base.name}")
+            answers = {**filled, **answers}
         absent = sorted(set(rows) - set(answers), key=int)
         if absent:
             print(f"warning: no answer for {len(absent)} problems (counted as failed): {absent}")
