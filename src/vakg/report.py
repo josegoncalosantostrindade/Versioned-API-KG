@@ -35,7 +35,7 @@ def change_notes(view: VersionView, path: str, param: str | None = None) -> list
     lib, target = view.idx["library"], view.version
     notes = []
     for c in view.idx.get("changes", {}).get(path, []):
-        if c["status"] == "contradicted" or (c.get("param") or None) != param:
+        if c["status"] == "contradicted" or not c.get("usable", True) or (c.get("param") or None) != param:
             continue
         rel, rep, kind = c["release"], c.get("replacement"), c["type"]
         what = f"`{path}({param}=)`" if param else f"`{path}`"
@@ -55,7 +55,9 @@ def change_notes(view: VersionView, path: str, param: str | None = None) -> list
             text += f"; the release notes name `{rep}` instead"
         if rep:
             text += f" (`{rep}` {'exists' if _exists(view, rep) else 'does not exist'} in {target})"
-        notes.append(text[0].upper() + text[1:] + ".")
+        note = text[0].upper() + text[1:] + "."
+        if note not in notes:
+            notes.append(note)
     return notes
 
 

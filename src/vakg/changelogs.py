@@ -289,7 +289,31 @@ def removed_between(library: str) -> list[tuple[str, str, str]]:
     return out
 
 
-# -- 5. RDF ---------------------------------------------------------------------------
+# -- 5. which triples the system may use --------------------------------------------------
+NEAR = re.compile(r"deprecat|remov|renam|replac|instead|expired|no longer", re.I)
+
+
+def usable(c: dict) -> bool:
+    """Conservative filter for using a triple in prompts and reports (not for the metrics):
+    not contradicted by introspection, not a 'replacement' by the same API (behaviour changes
+    the LLM wrote as replacements), and, for deprecations, the deprecated name must appear in
+    the sentence close to the word that announces the change (deprecations cannot be checked
+    against introspection: the API still exists)."""
+    if c["status"] == "contradicted":
+        return False
+    obj = c.get("object") or ""
+    if c["relation"] in ("replaced_by", "renamed_to") and c.get("path") and not c.get("param") and (
+            c.get("object_path") == c["path"] or obj.split("(")[0] in (c["path"], c.get("subject"))):
+        return False
+    if c["relation"] == "deprecated":
+        name = c.get("param") or (c.get("path") or c["subject"]).split("(")[0].rsplit(".", 1)[-1]
+        pos = [m.start() for m in re.finditer(rf"\b{re.escape(name)}\b", c["text"])]
+        kw = [m.start() for m in NEAR.finditer(c["text"])]
+        return bool(pos and kw and min(abs(a - b) for a in pos for b in kw) <= 40)
+    return True
+
+
+# -- 6. RDF ---------------------------------------------------------------------------
 def to_graph(library: str, changes: list[dict]):
     from rdflib import RDF, Graph, Literal
     from .kg import API, VAKG, entity_uri
@@ -305,12 +329,13 @@ def to_graph(library: str, changes: list[dict]):
         g.add((node, VAKG.changeType, Literal(c["relation"])))
         g.add((node, VAKG.inRelease, Literal(c["release"])))
         g.add((node, VAKG.verified, Literal(c["status"])))
+        g.add((node, VAKG.usable, Literal(usable(c))))
         g.add((node, VAKG.sourceText, Literal(c["text"][:400])))
         if c.get("param"):
             g.add((node, VAKG.parameter, Literal(c["param"])))
         if c.get("object_path"):
             g.add((node, VAKG.replacement, entity_uri(library, c["object_path"])))
-            if c["status"] != "contradicted" and not c.get("param"):
+            if usable(c) and not c.get("param"):
                 g.add((subj, VAKG.replacedBy, entity_uri(library, c["object_path"])))
         elif c.get("object"):
             g.add((node, VAKG.replacementName, Literal(c["object"])))

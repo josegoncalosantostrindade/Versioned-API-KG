@@ -54,13 +54,14 @@ SELECT ?path ?base WHERE { ?e vakg:path ?path ; vakg:externalBase ?base . }"""
 
 # API changes extracted from release notes (kg/<lib>.changelog.nt, objective O2).
 Q_CHANGES = PREFIXES + """
-SELECT ?path ?type ?release ?status ?param ?rpath ?rname WHERE {
+SELECT ?path ?type ?release ?status ?usable ?param ?rpath ?rname WHERE {
   ?c a vakg:APIChange ; vakg:subject ?e ; vakg:changeType ?type ;
      vakg:inRelease ?release ; vakg:verified ?status .
   ?e vakg:path ?path .
   OPTIONAL { ?c vakg:parameter ?param }
   OPTIONAL { ?c vakg:replacement ?r . ?r vakg:path ?rpath }
   OPTIONAL { ?c vakg:replacementName ?rname }
+  OPTIONAL { ?c vakg:usable ?usable }
 }"""
 
 # Versions in release order.
@@ -97,6 +98,7 @@ def build_index(library: str) -> dict:
     for r in g.query(Q_CHANGES):
         changes[str(r.path)].append({
             "type": str(r.type), "release": str(r.release), "status": str(r.status),
+            "usable": str(r.usable).lower() != "false",
             "param": str(r.param) if r.param else None,
             "replacement": str(r.rpath) if r.rpath else (str(r.rname) if r.rname else None)})
     return {"library": library, "versions": versions, "entities": dict(entities),
