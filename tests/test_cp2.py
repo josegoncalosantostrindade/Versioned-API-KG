@@ -79,3 +79,38 @@ def test_code_span_keeps_only_the_tokens_of_the_code_block():
     tokens = ["Here", ":\n", "```", "python", "\n", "x", " =", " 1", "\n", "```", " done"]
     i, j = u.code_span(tokens)
     assert "".join(tokens[i:j]) == "x = 1\n"
+
+
+@needs_kg
+def test_signature_without_named_parameters_has_no_leading_comma():
+    from vakg.checker import VersionView
+    from vakg.report import signature
+    assert signature(VersionView("flask", "3.0.0"), "flask.jsonify") == "`flask.jsonify(**kwargs)`"
+
+
+@needs_kg
+def test_strict_report_marks_certain_and_uncertain_problems():
+    from vakg.report import kg_report
+    code = "import flask\napp = flask.Flask('a')\nx = flask.safe_join('a', 'b')\ny = app.config\n"
+    text, n = kg_report(code, "flask", "3.0.0", mark_severity=True)
+    assert n == 2
+    assert "(error): `flask.safe_join` does not exist" in text
+    assert "(uncertain: the KG may just not list it): `flask.Flask.config`" in text
+
+
+def test_b2v_only_keeps_apis_used_as_code():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from make_prompts import mentioned
+    assert mentioned("find_common_type", "numpy.find_common_type", "def find_common_type(a, b):")
+    assert mentioned("product", "numpy.product", "return np.product(a)")
+    assert not mentioned("values", "pandas.DataFrame.values", "Return the values of the column")
+    assert not mentioned("np", "numpy.np", "np.zeros(3)")
+
+
+def test_strict_repair_prompt_names_the_version():
+    from vakg.prompts import repair_messages
+    row = {"library": "flask", "version": "3.0.0", "python_version": "3.10", "problem": "p",
+           "starting_code": "import flask\n"}
+    msgs = repair_messages(row, "```python\nx\n```", "REPORT", strict=True)
+    assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]
+    assert msgs[-1]["content"].startswith("REPORT") and "in flask 3.0.0 that code fails" in msgs[-1]["content"]

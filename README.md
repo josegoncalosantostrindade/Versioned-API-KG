@@ -22,6 +22,8 @@ Knowledge and Language 2026/27 — José Gonçalo Trindade, Guilherme António B
 | 12. B2 (InsertPrompt with the extracted changes) and B3 (KG report → correction) prompts | `python scripts/make_prompts.py --only b2`, `python scripts/make_repair_prompts.py` | `data/prompts_b2.jsonl`, `prompts_b3.jsonl`, `prompts_b3nocl.jsonl` |
 | 13. Generation in Colab (`RUNS = ["b2", "b3", "b3nocl"]`) and evaluation | `run_eval.py b2`, `b3`, `b3nocl --fill-from b3` | `results/eval_<run>.json` |
 | 14. Calibration and the decision to consult the KG (O4) | `python scripts/uncertainty.py` | `results/uncertainty.json`, `results/figures/` |
+| 15. Second round: B2v (only verified changes about APIs the task mentions) and B3r (problems marked error/uncertain, firmer repair instruction) | `python scripts/make_prompts.py --only b2v`, `python scripts/make_repair_prompts.py --strict` | `data/prompts_b2v.jsonl` (10), `prompts_b3r.jsonl` (18) |
+| 16. Generation on Kaggle (`RUNS = ["b2v", "b3r"]`) and evaluation | `run_eval.py b2v --fill-from b0`, `b3r --fill-from b3`, `uncertainty.py --consult b3r` | `results/eval_b2v.json`, `eval_b3r.json`, `uncertainty_b3r.json` |
 
 Setup:
 

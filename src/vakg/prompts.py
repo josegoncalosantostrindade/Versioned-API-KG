@@ -49,11 +49,22 @@ def messages(row: dict, docs: list[dict] | None = None, changes: list[str] | Non
             {"role": "user", "content": user_prompt(row, docs, changes)}]
 
 
-def repair_messages(row: dict, previous_answer: str, report: str) -> list[dict]:
+REPAIR = ("Using this report, return the corrected complete code in one ```python block. "
+          "If the report shows no problem, return the code unchanged unless you are sure it is wrong.")
+
+# B3r: a firmer instruction. In B3 the model returned its code unchanged for 10 of the 18 reports
+# with problems, also when the problem was real (a name that only exists in other versions).
+REPAIR_STRICT = ("The problems marked (error) are certain: in {lib} {version} that code fails. "
+                 "Rewrite those lines. Use the alternative the report names, if any; otherwise use another "
+                 "API that exists in {lib} {version}, an API of another installed library, or plain Python. "
+                 "Problems marked (uncertain) may be false alarms: change them only if you know the API is wrong. "
+                 "Keep the rest of the code as it is and return the complete corrected code in one ```python block.")
+
+
+def repair_messages(row: dict, previous_answer: str, report: str, strict: bool = False) -> list[dict]:
     """Second turn of B3: the model sees its own answer and the KG's report on it."""
-    follow_up = (f"{report}\n\n"
-                 "Using this report, return the corrected complete code in one ```python block. "
-                 "If the report shows no problem, return the code unchanged unless you are sure it is wrong.")
+    instruction = REPAIR_STRICT.format(lib=row["library"], version=row["version"]) if strict else REPAIR
+    follow_up = f"{report}\n\n{instruction}"
     return messages(row) + [{"role": "assistant", "content": previous_answer},
                             {"role": "user", "content": follow_up}]
 

@@ -30,12 +30,23 @@ def _exists(view: VersionView, name: str) -> bool:
     return view.kind(view.canonical(name)) is not None
 
 
-def change_notes(view: VersionView, path: str, param: str | None = None) -> list[str]:
-    """Release-note facts about ``path`` (or one of its parameters), phrased for the target version."""
+_API_NAME = re.compile(r"[A-Za-z_][\w.]*(\(\w+=?\))?")
+
+
+def change_notes(view: VersionView, path: str, param: str | None = None,
+                 confirmed_only: bool = False) -> list[str]:
+    """Release-note facts about ``path`` (or one of its parameters), phrased for the target version.
+
+    ``confirmed_only`` keeps only the changes that introspection confirms and whose replacement,
+    if any, is written as an API name (not as a call with values, as the LLM sometimes writes it).
+    """
     lib, target = view.idx["library"], view.version
     notes = []
     for c in view.idx.get("changes", {}).get(path, []):
         if c["status"] == "contradicted" or not c.get("usable", True) or (c.get("param") or None) != param:
+            continue
+        if confirmed_only and (c["status"] != "confirmed"
+                               or (c.get("replacement") and not _API_NAME.fullmatch(c["replacement"]))):
             continue
         rel, rep, kind = c["release"], c.get("replacement"), c["type"]
         what = f"`{path}({param}=)`" if param else f"`{path}`"
@@ -65,13 +76,18 @@ def signature(view: VersionView, path: str) -> str:
     names, var_kw = view.params(path)
     if not names and not var_kw:
         return f"`{path}`"
-    args = ", ".join(sorted(names)) + (", **kwargs" if var_kw else "")
-    return f"`{path}({args})`"
+    args = sorted(names) + (["**kwargs"] if var_kw else [])
+    return f"`{path}({', '.join(args)})`"
 
 
 def kg_report(code: str, library: str, version: str, use_changes: bool = True,
-              max_calls: int = 12) -> tuple[str, int]:
-    """(report text, number of problems found)."""
+              max_calls: int = 12, mark_severity: bool = False) -> tuple[str, int]:
+    """(report text, number of problems found).
+
+    ``mark_severity`` labels each problem: an *error* has evidence in the KG (the name exists in
+    other versions, or the API has no such parameter); an *uncertain* one was never seen in any
+    version, which may only mean that introspection cannot see it (instance attributes, deep
+    submodules)."""
     head = f"Knowledge-graph check of your code against {library} {version}:"
     try:
         issues, used = analyse_code(code, library, version)
@@ -83,7 +99,9 @@ def kg_report(code: str, library: str, version: str, use_changes: bool = True,
     lines = [head]
     ordered = [i for i in issues if i.severity == "error"] + [i for i in issues if i.severity != "error"]
     for i in ordered:
-        line = f"- line {i.line}: {i.message}"
+        label = (" (error)" if i.severity == "error" else " (uncertain: the KG may just not list it)") \
+            if mark_severity else ""
+        line = f"- line {i.line}{label}: {i.message}"
         if i.suggestions:
             line += f" Similar names that exist in {version}: {', '.join(i.suggestions)}."
         path, param = i.symbol, None

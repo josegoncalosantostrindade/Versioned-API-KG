@@ -22,9 +22,12 @@ generation with the KG's report)?
    The curve of pass@1 against the share of consultations is drawn for every signal.
 
 Output: results/uncertainty.json, results/figures/reliability.png, results/figures/consult_curve.png
+With ``--consult RUN`` (default b3) the consulted outcome is taken from results/eval_<RUN>.json, for
+example B3r; for any run other than b3 the file names get a ``_<RUN>`` suffix.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 from pathlib import Path
@@ -104,9 +107,13 @@ def policy(mask: np.ndarray, base: np.ndarray, consulted: np.ndarray) -> dict:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--consult", default="b3", help="run whose results are the outcome of consulting the KG")
+    run = ap.parse_args().consult
+    sfx = "" if run == "b3" else f"_{run}"
     comp = {c["example_id"]: c for c in map(json.loads, open(RES / "completions_b0.jsonl"))}
     b0 = {r["example_id"]: r for r in json.load(open(RES / "eval_b0.json"))["records"]}
-    b3_path = RES / "eval_b3.json"
+    b3_path = RES / f"eval_{run}.json"
     b3 = {r["example_id"]: r for r in json.load(open(b3_path))["records"]} if b3_path.exists() else None
     ids = sorted(b0, key=int)
     y = np.array([b0[i]["passed"] for i in ids], dtype=int)
@@ -155,13 +162,13 @@ def main() -> None:
     fig.savefig(figs / "reliability.png", dpi=200)
 
     if b3 is None:
-        print("\nresults/eval_b3.json not found: run B3 first for the decision part")
-        json.dump(out, open(RES / "uncertainty.json", "w"), indent=1)
+        print(f"\nresults/eval_{run}.json not found: run {run} first for the decision part")
+        json.dump(out, open(RES / f"uncertainty{sfx}.json", "w"), indent=1)
         return
 
     c = np.array([b3[i]["passed"] for i in ids], dtype=int)
     n = len(ids)
-    pols = {"never (B0)": np.zeros(n, bool), "always (B3)": np.ones(n, bool),
+    pols = {"never (B0)": np.zeros(n, bool), f"always ({run.upper()})": np.ones(n, bool),
             "B4: raw min prob < 0.5": probs["raw-min"] < 0.5,
             "ours: calibrated p < 0.5": probs["lr-confidence"] < 0.5,
             "oracle": (y == 0) & (c == 1)}
@@ -195,9 +202,10 @@ def main() -> None:
     ax.set_ylabel("pass@1 (%)")
     ax.legend(fontsize=7)
     fig.tight_layout()
-    fig.savefig(figs / "consult_curve.png", dpi=200)
-    json.dump(out, open(RES / "uncertainty.json", "w"), indent=1)
-    print("\nwritten results/uncertainty.json, results/figures/reliability.png, results/figures/consult_curve.png")
+    fig.savefig(figs / f"consult_curve{sfx}.png", dpi=200)
+    json.dump(out, open(RES / f"uncertainty{sfx}.json", "w"), indent=1)
+    print(f"\nwritten results/uncertainty{sfx}.json, results/figures/reliability.png, "
+          f"results/figures/consult_curve{sfx}.png")
 
 
 if __name__ == "__main__":
