@@ -1,0 +1,274 @@
+\documentclass{article}
+\pdfpagewidth=8.5in
+\pdfpageheight=11in
+\usepackage{ijcai27}
+
+\usepackage{times}
+
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\IfFileExists{portuges.ldf}{\usepackage[portuguese]{babel}}{%
+  \renewcommand{\figurename}{Figura}\renewcommand{\tablename}{Tabela}\renewcommand{\refname}{Referências}}
+\IfFileExists{microtype.sty}{\usepackage{microtype}}{}
+\usepackage[small]{caption}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{multirow}
+\urlstyle{same}
+\setlength{\emergencystretch}{3em}
+\IfFileExists{hyphenat.sty}{\usepackage[htt]{hyphenat}}{}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\title{Verificação de Código Gerado por LLMs com um Grafo de Conhecimento Versionado e Incerteza Calibrada}
+
+\author{
+José Gonçalo Trindade \and Guilherme António Bento
+\affiliations
+Mestrado em Engenharia Informática, DEI, Universidade de Coimbra \\ Knowledge and Language 2026/27
+\emails
+uc2026252386@student.uc.pt, uc2026193825@student.uc.pt
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Os LLMs geram com frequência código que chama funções ou parâmetros que não existem na versão da biblioteca instalada. Propomos um sistema que combina três componentes: (O1) um grafo de conhecimento (KG) em RDF, construído automaticamente por introspeção, que regista que elementos da API existem em cada versão; (O2) a extração, por um LLM, de relações de mudança a partir das \textit{release notes}, verificadas contra o KG; (O3) um verificador que analisa a árvore sintática do código, consulta o KG com SPARQL e devolve ao LLM um relatório para correção; e (O4) uma estimativa calibrada da probabilidade de sucesso, obtida das probabilidades dos tokens, que decide quando consultar o KG. Em 141 problemas do GitChameleon 2.0 (7 bibliotecas, 29 versões), com o Qwen2.5-Coder-7B, a verificação após a geração sobe o pass@1 de 44,7\% para 46,8\% sem estragar nenhum problema, enquanto inserir as mesmas mudanças no \textit{prompt} antes da geração o desce para 40,4\%. A confiança calibrada prevê a falha com AUROC de 0,80 e atinge o resultado de consultar sempre com 58\% das consultas. As diferenças não são estatisticamente significativas nesta amostra; discutimos porquê e o que limita o ganho.
+\end{abstract}
+
+\section{Introdução}
+
+Os assistentes de programação baseados em LLMs aprendem com código de várias épocas, mas as bibliotecas continuam a evoluir: funções são removidas, parâmetros mudam de nome e surgem novas APIs. O resultado são \textit{alucinações de APIs}: chamadas a elementos que não existem na versão pretendida. Por exemplo, \code{send\_file(..., attachment\_filename=...)} funcionava no Flask 2.0, mas falha no Flask 3.0, onde o parâmetro passou a chamar-se \code{download\_name}. O código parece correto e só falha ao ser executado.
+
+A literatura revista mostra três lacunas: o conhecimento sobre APIs é dado ao modelo como texto ou listas manuais, sem versões explícitas; a verificação do código depois de gerado é pouco explorada, apesar de os modelos ignorarem muitas vezes a documentação no \textit{prompt} \cite{ashik2026}; e a decisão de quando consultar conhecimento externo raramente é tratada como decisão sob incerteza calibrada \cite{jain2025}.
+
+Este trabalho responde à pergunta: \emph{um grafo de conhecimento versionado, construído automaticamente e enriquecido com relações extraídas das release notes, reduz as chamadas incompatíveis com a versão-alvo quando usado para verificar e corrigir o código gerado, e consultado com base numa incerteza calibrada?} Os objetivos são quatro: (O1) construir o KG versionado; (O2) enriquecê-lo com relações extraídas por um LLM; (O3) usá-lo para verificar e corrigir código; e (O4) decidir quando o consultar com uma estimativa calibrada. As três componentes da cadeira interagem nos dois sentidos: a linguagem alimenta o conhecimento (O2), o conhecimento corrige a linguagem (O3) e a incerteza da linguagem decide quando o conhecimento é consultado (O4).
+
+As contribuições são: (1) um processo reprodutível de construção de KG versionados de APIs Python, com 1,13 milhões de triplos e zero falsos alarmes nas soluções de referência; (2) uma comparação, no mesmo benchmark executável, entre dar conhecimento antes da geração e verificar depois; e (3) uma análise da calibração da confiança do modelo e do seu uso para decidir a consulta.
+
+\section{Trabalho Relacionado}
+
+\textbf{Alucinações de APIs e documentação.} Jain \textit{et al.}~[2025] mostram que o GPT-4o gera 38,6\% de chamadas válidas para APIs raras de SDK na nuvem, valor que sobe para 47,9\% com documentação recuperada por BM25; a recuperação é seletiva, ativada quando a probabilidade mínima dos tokens do nome fica abaixo de um limiar fixo. O MARIN \cite{chen2025} restringe a descodificação às APIs existentes num projeto Java. Ambos avaliam de forma estática e sem versões.
+
+\textbf{Evolução de bibliotecas.} Wang \textit{et al.}~[2025] constroem à mão 145 mapeamentos entre APIs obsoletas e substitutas em oito bibliotecas Python e propõem o ReplaceAPI e o InsertPrompt; com contexto antigo, os modelos usam APIs obsoletas em 70--90\% dos casos. O LibEvolutionEval \cite{kuhar2025} fornece documentação específica de cada versão.
+
+\textbf{Avaliação por versão e conflitos de conhecimento.} O GitChameleon 2.0 \cite{misra2026} associa 328 problemas a versões concretas, com testes executáveis; os modelos comerciais resolvem 48--51\%. Ashik \textit{et al.}~[2026] mostram que, mesmo com documentação estruturada, o modelo tende a seguir a sua memória paramétrica, um caso dos conflitos entre memória e contexto estudados por Li \textit{et al.}~[2025].
+
+\textbf{Conhecimento, extração e incerteza.} Os KG são propostos para reduzir alucinações \cite{agrawal2024}; a extração de relações a partir de texto é revista por Zhao \textit{et al.}~[2024]. A calibração de redes neuronais \cite{guo2017} e a distinção entre incerteza epistémica e aleatória \cite{bickford2025} enquadram o O4. Nenhum dos trabalhos revistos combina conhecimento estruturado e versionado, verificação após a geração e uma decisão calibrada de consulta, que é o que este projeto faz.
+
+\section{Dados e Abordagem}
+
+\subsection{Dados}
+
+Usamos um subconjunto de 141 problemas do GitChameleon 2.0 (Tabela~\ref{tab:subset}), escolhido por cobrir bibliotecas instaláveis em Python 3.10 num Mac ARM; ficaram de fora bibliotecas que não instalam ou que são demasiado pesadas (\textit{librosa}, \textit{torch}, \textit{falcon}, \textit{tornado}, entre outras). Cada problema tem um enunciado, a versão-alvo, um código inicial e testes escondidos. O GitChameleon classifica cada problema pelo tipo de mudança: 122 de assinatura, 17 de comportamento e 2 outros. O pandas, com 8 problemas de comportamento em 10, serve de controlo, porque um KG de assinaturas não vê mudanças de comportamento.
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrp{0.58\columnwidth}}
+\toprule
+Biblioteca & Probl. & Versões \\
+\midrule
+scipy & 40 & 1.7.3, 1.8.1, 1.9.1, 1.9.2, 1.10.1, 1.11.1, 1.11.2 \\
+sympy & 33 & 1.9, 1.10, 1.11, 1.12, 1.13 \\
+flask & 22 & 2.0.0, 2.0.1, 3.0.0 \\
+numpy & 15 & 1.21.0, 1.25.0 \\
+scikit-learn & 12 & 1.1, 1.2, 1.3 \\
+pandas & 10 & 1.4.0, 1.5.0, 1.5.1, 2 \\
+networkx & 9 & 2.4, 2.5, 2.6, 2.7, 2.8 \\
+\midrule
+Total & 141 & 29 versões \\
+\bottomrule
+\end{tabular}
+\caption{Subconjunto do GitChameleon 2.0 usado.}
+\label{tab:subset}
+\end{table}
+
+\subsection{Visão geral}
+
+A Figura~\ref{fig:pipeline} resume o sistema. Antes da avaliação, constrói-se o KG (O1) e acrescentam-se-lhe as relações extraídas das release notes (O2). Para cada problema, o LLM gera o código; a confiança calibrada (O4) decide se ele é verificado; se for, o verificador consulta o KG e devolve um relatório, e o LLM corrige numa segunda volta (O3).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_pipeline.pdf}
+\caption{Visão geral do sistema. Roxo: linguagem (LLM); verde: conhecimento (KG); laranja: incerteza. A caixa tracejada só existe nas execuções B1 e B2.}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{KG versionado (O1)}
+
+Para cada uma das 29 versões cria-se um ambiente Python próprio, onde um script percorre por introspeção a API pública da biblioteca (até profundidade 2, com \code{dir()} e \code{\_\_all\_\_}) e regista cada módulo, classe, função, método e parâmetro. Cada elemento é um recurso RDF identificado pelo seu caminho, com as propriedades \code{vakg:validIn} (versões em que existe), \code{addedIn} e \code{removedIn}, \code{hasParam} (cada parâmetro é também ligado às versões em que existe), \code{acceptsVarKeywordIn} (aceita \code{**kwargs}), \code{memberOf}, \code{rdfs:subClassOf} para a herança e \code{aliasOf} para as reexportações (por exemplo, \code{nx.community} para \code{networkx.algorithms.community}). As classes guardam apenas os membros próprios; os herdados são encontrados seguindo \code{rdfs:subClassOf}. O vocabulário é próprio, porque não encontrámos nenhum que descreva versões de APIs.
+
+\subsection{Extração de relações (O2)}
+
+As release notes oficiais são divididas em excertos por versão; ficam apenas os que mencionam mudanças (palavras como \textit{removed}, \textit{deprecated}, \textit{renamed}, \textit{replaced}) e nomes de código, num total de 466 excertos. O LLM recebe cada excerto e devolve, em JSON, relações de quatro tipos: \code{removed}, \code{deprecated}, \code{replaced\_by} e \code{renamed\_to}. Cada nome é ligado a uma entidade do KG (resolvendo abreviaturas como \code{np}, nomes alternativos e herança) e cada relação é \emph{verificada} contra a introspeção: uma remoção só é confirmada se a entidade existe antes da versão indicada e deixa de existir nela, e uma substituição só se o substituto existe depois. As relações são guardadas como nós n-ários \code{vakg:APIChange}, com a entidade, o tipo, a versão, o estado da verificação e a frase de origem (proveniência). Só as não desmentidas, e que passam num filtro conservador, são usadas.
+
+\subsection{Verificação e correção (O3)}
+
+O verificador analisa a árvore sintática (AST) do código, sem o executar: resolve os \code{import}, faz uma inferência simples de tipos (anotações e atribuições do tipo \code{x = Classe(...)}) e obtém o caminho completo de cada chamada e de cada parâmetro com nome. Para cada um, pergunta ao KG, por SPARQL, se existe na versão-alvo. Um problema é um \emph{erro} quando o KG tem evidência (o elemento existe noutras versões, ou a função conhecida não aceita aquele parâmetro) e um \emph{aviso} quando o nome nunca foi visto, porque a introspeção não vê, por exemplo, atributos de instância. O relatório indica a linha, as versões em que o elemento existe, nomes semelhantes que existem na versão, a assinatura correta e, se o O2 a tiver, a alternativa documentada. Inclui ainda as assinaturas das funções usadas. O LLM recebe o enunciado, a sua resposta anterior e o relatório, e devolve o código corrigido.
+
+\subsection{Decisão sob incerteza (O4)}
+
+Na geração guarda-se a log-probabilidade de cada token. Só com os tokens do bloco de código calculam-se cinco sinais: média, mínimo, percentil 10, fração de tokens com probabilidade inferior a 0,5 e log do comprimento. Uma regressão logística estima a probabilidade de o código passar nos testes. Para que cada problema seja previsto por um modelo que não o viu, usa-se validação cruzada de 5 partes repetida 20 vezes. A política consulta o KG quando a probabilidade calibrada é inferior a 0,5.
+
+\subsection{Execuções comparadas}
+
+Todas as execuções usam o mesmo modelo e o mesmo \textit{prompt} de base; muda apenas o que o modelo recebe. \textbf{B0}: só o enunciado. \textbf{B1}: mais três excertos de documentação da versão (docstrings), recuperados com BM25 a partir do enunciado. \textbf{B2}: estilo InsertPrompt \cite{wang2025}, com as cinco mudanças das release notes mais próximas do enunciado (BM25), escritas em relação à versão-alvo. \textbf{B2v}: B2 só com mudanças confirmadas pela introspeção e sobre APIs mencionadas no enunciado ou no código inicial. \textbf{B3}: verificação e correção, com o KG consultado sempre. \textbf{B3r}: B3 com os problemas marcados como erro ou incerto e uma instrução mais firme. \textbf{B4}: consulta quando a probabilidade mínima dos tokens, em bruto, é inferior a 0,5, como em Jain \textit{et al.}~[2025]. \textbf{Baseline probabilístico}: regressão logística com a biblioteca e o tipo de mudança.
+
+\section{Implementação}
+
+O código está em Python 3.10. Cada versão de biblioteca tem o seu ambiente, criado com \code{uv}; o KG é escrito em N-Triples com \code{rdflib} e consultado com SPARQL, e as respostas são guardadas num índice reconstruível a partir do grafo. O BM25 (k1 = 1,5; b = 0,75) foi implementado de raiz, com um tokenizador que mantém os identificadores inteiros e também os parte por \code{\_} e por mudança de maiúscula. O modelo é o Qwen2.5-Coder-7B-Instruct, quantizado em 4 bits (NF4) com \code{bitsandbytes}, com descodificação \textit{greedy} (sem amostragem e sem penalização de repetição, para que as probabilidades guardadas sejam as do modelo) e um máximo de 512 tokens novos. A geração correu numa GPU T4 (Google Colab e Kaggle). Os testes escondidos correm com \code{pytest} no ambiente da versão-alvo, com as dependências adicionais de cada problema. O mesmo arnês, aplicado às soluções de referência, passa 140 dos 141 problemas, o que valida a avaliação. A calibração usa o \code{scikit-learn}.
+
+Para a reprodutibilidade, o repositório guarda os \textit{prompts}, todas as respostas com as log-probabilidades e todos os resultados, e cada etapa é um comando: construir o KG (\code{python -m vakg.envs}, \code{python -m vakg.kg}), escrever os \textit{prompts} (\code{make\_prompts.py}, \code{make\_repair\_prompts.py}), gerar (notebooks), avaliar (\code{run\_eval.py}, \code{compare\_runs.py}) e analisar a incerteza (\code{uncertainty.py}). Há 23 testes automáticos. Código: \url{https://github.com/josegoncalosantostrindade/Versioned-API-KG}.
+
+\section{Experimentação}
+
+\textbf{Métricas.} pass@1 (os testes escondidos passam, com uma resposta por problema); taxa de chamadas inválidas (respostas com pelo menos um erro do verificador na versão-alvo); para o O2, precisão, recall e F1; para o O4, AUROC, Brier e ECE (10 intervalos), e o pass@1 em função da percentagem de problemas consultados. As comparações entre execuções são emparelhadas (mesmos problemas), com o teste exato de McNemar.
+
+\subsection{O KG e o verificador}
+
+O KG tem 1\,127\,110 triplos (sympy 491 mil, scipy 216 mil, networkx 136 mil). Nas 141 soluções de referência, o verificador dá \textbf{zero erros falsos}; há 10 avisos, sete deles atributos de instância do Flask, como \code{app.config}. Quando cada solução de referência é verificada nas \emph{outras} versões da mesma biblioteca, o verificador encontra incompatibilidades em 91 de 521 pares (scipy 49/240, flask 20/44, sympy 13/132, networkx 8/36, pandas 1/30, numpy 0/15, scikit-learn 0/24). As contagens baixas no numpy, no scikit-learn e no pandas correspondem a mudanças de valores ou de comportamento, que as assinaturas não mostram.
+
+\subsection{Resultados principais}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+Execução & pass@1 & Inválidas & Ganha & Perde \\
+\midrule
+B0 (LLM sozinho) & 44,7\% & 7,1\% & -- & -- \\
+B1 (+ documentação) & \textbf{48,9\%} & 3,5\% & 14 & 8 \\
+B2 (+ mudanças, antes) & 40,4\% & 6,4\% & 8 & 14 \\
+B2v (+ só verificadas) & 44,0\% & 6,4\% & 1 & 2 \\
+B3 (verifica + corrige) & 46,8\% & 5,7\% & 3 & \textbf{0} \\
+B3 sem release notes & 46,8\% & 5,7\% & 3 & 0 \\
+B3r (instrução firme) & 46,8\% & 4,3\%$^\ast$ & 3 & 0 \\
+\bottomrule
+\end{tabular}
+\caption{Resultados nos 141 problemas. «Ganha» e «Perde» contam os problemas resolvidos só por essa execução ou só pelo B0. $^\ast$O verificador indica 3,5\%, mas não vê o werkzeug (\code{werkzeug.utils.url\_join}, que não existe); contado à mão, são 6 em 141.}
+\label{tab:main}
+\end{table}
+
+A Tabela~\ref{tab:main} mostra os resultados. O B1 é o melhor no pass@1 (48,9\%), mas troca 8 acertos do B0 por 14 novos; a pesquisa encontra a função-alvo em 71 de 132 problemas. O B3 sobe de 44,7\% para 46,8\% e é a única execução que não perde nenhum problema: nos 123 casos em que o relatório não aponta nada, o modelo devolve exatamente o mesmo código. Os três ganhos são casos típicos: \code{send\_file(attachment\_filename=)} passa a \code{download\_name=} no Flask 3.0.0 (problema 146), \code{greedy\_modularity\_communities(k=)} passa a \code{n\_communities=} (28) e \code{sympy.ntheory.jacobi} passa a \code{jacobi\_symbol} (201). Pelo contrário, dar as mudanças ao modelo \emph{antes} de gerar piora o resultado (B2: 40,4\%) e, mesmo filtradas, não chega ao B0 (B2v: 44,0\%). Nenhuma das diferenças face ao B0 é estatisticamente significativa (McNemar: B3 $p = 0{,}25$; B1 $p = 0{,}29$; B2 $p = 0{,}29$).
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrccccc}
+\toprule
+Subconjunto & n & B0 & B1 & B2 & B2v & B3 \\
+\midrule
+numpy & 15 & 100,0 & 100,0 & 86,7 & 93,3 & 100,0 \\
+sympy & 33 & 54,5 & 51,5 & 39,4 & 51,5 & 57,6 \\
+scikit-learn & 12 & 50,0 & 66,7 & 50,0 & 50,0 & 50,0 \\
+pandas & 10 & 40,0 & 20,0 & 40,0 & 40,0 & 40,0 \\
+networkx & 9 & 33,3 & 55,6 & 66,7 & 33,3 & 44,4 \\
+scipy & 40 & 30,0 & 37,5 & 20,0 & 30,0 & 30,0 \\
+flask & 22 & 22,7 & 31,8 & 31,8 & 27,3 & 27,3 \\
+\midrule
+assinatura & 122 & 46,7 & 50,8 & 42,6 & 45,9 & 49,2 \\
+comportamento & 17 & 29,4 & 35,3 & 29,4 & 29,4 & 29,4 \\
+\bottomrule
+\end{tabular}
+\caption{pass@1 (\%) por biblioteca e por tipo de mudança.}
+\label{tab:bylib}
+\end{table}
+
+A Tabela~\ref{tab:bylib} desagrega os resultados. O ganho do B3 vem dos problemas de assinatura (46,7\% para 49,2\%); nos de comportamento, nenhuma execução baseada no KG muda o resultado, como esperado. O pandas confirma-o: o B3 fica igual ao B0, e a documentação até piora (20\%), porque as docstrings não descrevem mudanças de comportamento. No networkx cada problema vale 11 pontos, por isso as diferenças grandes são pouco fiáveis.
+
+\subsection{Extração das release notes (O2)}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrcccc}
+\toprule
+Biblioteca & Rel. & P & P (lig.) & R & F1 \\
+\midrule
+numpy & 95 & 0,55 & 0,90 & 0,38 & 0,45 \\
+scipy & 144 & 0,31 & 0,59 & 0,45 & 0,36 \\
+sympy & 91 & 0,20 & 0,29 & 0,36 & 0,26 \\
+networkx & 97 & 0,62 & 0,80 & 0,15 & 0,25 \\
+flask & 92 & 0,21 & 0,61 & 0,24 & 0,22 \\
+pandas & 210 & 0,48 & 0,87 & 0,09 & 0,16 \\
+scikit-learn & 92 & 0,33 & 0,59 & 0,00 & 0,00 \\
+\midrule
+Todas & 821 & 0,36 & 0,64 & 0,28 & 0,31 \\
+\bottomrule
+\end{tabular}
+\caption{Extração de relações. P: relações de mudança confirmadas pelo KG sobre as verificáveis; P (lig.): só entre as que o KG confirma ou desmente; R: remoções que o KG mostra e que os excertos mencionam, encontradas pela extração.}
+\label{tab:o2}
+\end{table}
+
+Dos 466 excertos resultaram 821 relações, com 74\% dos sujeitos ligados a entidades do KG (Tabela~\ref{tab:o2}). A precisão é baixa (0,36): o KG confirma 158 das 435 relações verificáveis, e 64\% das que consegue confirmar ou desmentir. Os erros têm três origens: o modelo generaliza demais (transforma uma mudança de comportamento numa «substituição»); refere entidades fora do KG (opções, chaves de configuração); e o ligador por vezes escolhe a entidade errada (\code{scipy.random} ligado a \code{scipy.sparse.random}). O recall é de 0,28 (44 de 159 remoções). A verificação contra o KG é o que torna este conhecimento utilizável: por exemplo, a relação «\code{send\_file(filename)} renomeado para \code{path} no 2.1» é desmentida, porque o KG mostra que \code{filename} já não existe em nenhuma das versões e que o nome atual é \code{path\_or\_file}.
+
+\subsection{Incerteza e decisão (O4)}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+Sinal & AUROC & Brier & ECE \\
+\midrule
+Prob. média dos tokens (bruto) & 0,77 & 0,49 & 0,51 \\
+Prob. mínima dos tokens (bruto) & 0,76 & 0,20 & 0,13 \\
+RL: biblioteca + tipo de mudança & 0,62 & 0,22 & 0,07 \\
+RL: sinais de confiança (nossa) & \textbf{0,80} & \textbf{0,18} & 0,10 \\
+\bottomrule
+\end{tabular}
+\caption{Previsão de sucesso do B0 (fora da amostra). RL: regressão logística.}
+\label{tab:calib}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\columnwidth]{reliability.png}\\[2pt]
+\includegraphics[width=0.9\columnwidth]{consult_curve.png}
+\caption{Em cima: diagrama de fiabilidade (probabilidade prevista vs. taxa observada de sucesso). Em baixo: pass@1 em função da percentagem de problemas enviados ao KG, por ordem crescente de confiança, com as políticas B4 e nossa.}
+\label{fig:o4}
+\end{figure}
+
+A Tabela~\ref{tab:calib} e a Figura~\ref{fig:o4} mostram que a confiança do modelo prevê bem a falha (AUROC 0,80 com a regressão logística, 0,76--0,77 em bruto), muito melhor do que as características superficiais (0,62). As probabilidades em bruto são excessivamente confiantes: a média dos tokens atribui cerca de 90\% a respostas que passam menos de metade das vezes (ECE 0,51). A regressão logística reduz o Brier de 0,20 para 0,18 e põe as probabilidades perto da diagonal. A regressão logística com características superficiais tem o ECE mais baixo (0,07), mas quase não distingue as respostas (AUROC 0,62): está calibrada porque prevê valores perto da taxa média de sucesso. Na decisão, consultar sempre (B3) dá 46,8\% e nunca consultar (B0) 44,7\%; o B4 consulta 43\% dos problemas e não apanha nenhuma das três correções (44,7\%); a nossa política, com o limiar de 0,5, consulta 52\% e chega a 45,4\%. Ao longo da curva, a nossa confiança atinge o resultado de consultar sempre com 58\% das consultas, contra 81\% com a probabilidade mínima em bruto e 100\% numa ordem aleatória. No problema 146, o token com menor probabilidade de toda a resposta é precisamente \code{attachment} (0,78). Como só três problemas mudam com a consulta, as políticas diferem em um ou dois problemas: o resultado robusto é a previsão e a calibração, e não a diferença entre políticas.
+
+\subsection{Análise de erros e ablações}
+
+\textbf{Onde o KG não chega.} Das 78 falhas do B0, só 17 têm algum problema assinalado pelo verificador (10 com erro; 7 só com avisos ou erro de sintaxe); 35 são resultados errados com APIs que existem (\code{AssertionError}), que um KG de assinaturas não pode ver. O teto realista da correção é, por isso, de 10 a 17 problemas.
+
+\textbf{O modelo não sabe a alternativa.} Dos 18 relatórios com problemas, o modelo ignora 10 no B3 e devolve o mesmo código, mesmo quando o erro é real: \code{Flask.json\_encoder} (4 problemas), \code{flask.safe\_join} e \code{scipy.signal.windows.lanczos} no 1.9.2. Com a instrução firme (B3r), muda três deles, mas nenhum passa: \code{best\_n=} existe mas tem outro significado, \code{general\_cosine} existe mas a fórmula está errada, e \code{werkzeug.utils.url\_join} não existe. Os erros passam de «a API não existe» para «a API existe e faz outra coisa». A alternativa certa para o \code{safe\_join} estava nas release notes («\textit{use werkzeug.utils.safe\_join instead}»), mas o werkzeug não está no KG, e a relação ficou registada apenas como remoção.
+
+\textbf{Conhecimento antes da geração.} No B2, as notas erradas (por exemplo, «\code{Rational} não existe no sympy 1.13» ou «\code{linsolve} substituído por \code{solve}») levam o modelo a abandonar APIs corretas e a reimplementá-las (no problema 206, \code{sympy.mobius} é trocado por uma implementação manual errada). No B2v, mesmo com notas certas, o modelo aplica-as mal: no 178 chama o módulo \code{sympy.physics.quantum.trace} como se fosse uma função; no 70 muda os argumentos de \code{find\_common\_type}, que estavam corretos. É o conflito entre memória e contexto descrito por Ashik \textit{et al.}~[2026] e Li \textit{et al.}~[2025].
+
+\textbf{Ablações.} Sem as notas das release notes no relatório, o B3 tem exatamente o mesmo resultado em todos os problemas: com a precisão atual, o O2 não acrescenta nada à correção, que vem do KG de versões (O1). Sem calibração (B4), a decisão não apanha nenhuma correção. Os falsos alarmes do verificador (\code{Flask.config}, caminhos profundos do sympy) nunca estragaram código no B3.
+
+\section{Conclusões e Trabalho Futuro}
+
+Construímos um KG versionado de 29 versões de 7 bibliotecas, sem falsos alarmes nas soluções de referência, e mostrámos três coisas. Primeiro, verificar o código depois de gerado é seguro: o B3 corrige três problemas e não estraga nenhum, enquanto dar o mesmo conhecimento antes da geração piora o resultado, mesmo depois de filtrado. Segundo, a confiança do próprio modelo, depois de calibrada, prevê bem a falha (AUROC 0,80) e permite reduzir as consultas para 58\% sem perder resultado. Terceiro, o ganho é pequeno e não significativo nesta amostra, por duas razões: a maioria das falhas são resultados errados com APIs válidas, invisíveis a um KG de assinaturas, e, quando o KG aponta o erro sem dar a alternativa, o modelo de 7B não sabe o que pôr no lugar. A extração das release notes (F1 0,31) ainda não é suficientemente fiável para ajudar. Em pass@1 absoluto, a documentação em texto (B1) foi a melhor execução (48,9\%), mas troca acertos por erros; a verificação é complementar e pode combinar-se com ela.
+
+As principais dificuldades foram construir ambientes para 29 versões antigas num Mac ARM, a falta de GPU local e o ruído da extração. Como trabalho futuro: combinar a documentação do B1 com a verificação do B3; ligar bibliotecas entre si no KG (por exemplo, \code{flask.safe\_join} $\rightarrow$ \code{werkzeug.utils.safe\_join}) e guardar a alternativa também nas remoções; validar a semântica das correções executando código; usar mais problemas e modelos para dar significância estatística; e acrescentar sinais de incerteza por amostragem (consistência entre respostas).
+
+\section*{Declaração de Utilização de IA Generativa}
+
+Foi utilizada uma ferramenta de IA generativa (Claude, da Anthropic) como apoio à implementação do código, à análise dos resultados e à preparação deste relatório. Os autores correram todas as experiências, verificaram os resultados, reviram o texto final e são responsáveis pelo conteúdo apresentado.
+
+\begin{thebibliography}{}
+\small
+\bibitem[Agrawal \textit{et al.}, 2024]{agrawal2024} Garima Agrawal, Tharindu Kumarage, Zeyad Alghamdi, and Huan Liu. Can knowledge graphs reduce hallucinations in LLMs?: A survey. In \textit{Proc. NAACL}, pages 3947--3960, 2024.
+\bibitem[Ashik \textit{et al.}, 2026]{ashik2026} Ahmed Nusayer Ashik, Shaowei Wang, Tse-Hsun Chen, Muhammad Asaduzzaman, and Yuan Tian. When LLMs lag behind: Knowledge conflicts from evolving APIs in code generation. arXiv:2604.09515, 2026.
+\bibitem[Bickford Smith \textit{et al.}, 2025]{bickford2025} Freddie Bickford Smith, Jannik Kossen, Eleanor Trollope, Mark van der Wilk, Adam Foster, and Tom Rainforth. Rethinking aleatoric and epistemic uncertainty. In \textit{Proc. ICML}, pages 4345--4359, 2025.
+\bibitem[Chen \textit{et al.}, 2025]{chen2025} Yujia Chen, Mingyu Chen, Cuiyun Gao, Zhihan Jiang, Zhongqi Li, and Yuchi Ma. Towards mitigating API hallucination in code generated by LLMs with hierarchical dependency aware. In \textit{Proc. FSE Companion}, pages 468--479, 2025.
+\bibitem[Guo \textit{et al.}, 2017]{guo2017} Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q. Weinberger. On calibration of modern neural networks. In \textit{Proc. ICML}, pages 1321--1330, 2017.
+\bibitem[Jain \textit{et al.}, 2025]{jain2025} Nihal Jain, Robert Kwiatkowski, Baishakhi Ray, Murali Krishna Ramanathan, and Varun Kumar. On mitigating code LLM hallucinations with API documentation. In \textit{Proc. ICSE-SEIP}, 2025.
+\bibitem[Kuhar \textit{et al.}, 2025]{kuhar2025} Sachit Kuhar, Wasi Uddin Ahmad, Zijian Wang, Nihal Jain, Haifeng Qian, Baishakhi Ray, Murali Krishna Ramanathan, Xiaofei Ma, and Anoop Deoras. LibEvolutionEval: A benchmark and study for version-specific code generation. In \textit{Proc. NAACL}, pages 6826--6840, 2025.
+\bibitem[Li \textit{et al.}, 2025]{li2025} Gaotang Li, Yuzhong Chen, and Hanghang Tong. Taming knowledge conflicts in language models. In \textit{Proc. ICML}, pages 34074--34104, 2025.
+\bibitem[Misra \textit{et al.}, 2026]{misra2026} Diganta Misra, Nizar Islah, Victor May, Brice Rauby, Zihan Wang, Justine Gehring, Antonio Orvieto, Muawiz Sajjad Chaudhary, Eilif B. Muller, Irina Rish, Samira Ebrahimi Kahou, and Massimo Caccia. GitChameleon 2.0: Evaluating AI code generation against Python library version incompatibilities. In \textit{Proc. ACL}, pages 46792--46831, 2026.
+\bibitem[Wang \textit{et al.}, 2025]{wang2025} Chong Wang, Kaifeng Huang, Jian Zhang, Yebo Feng, Lyuye Zhang, Yang Liu, and Xin Peng. LLMs meet library evolution: Evaluating deprecated API usage in LLM-based code completion. In \textit{Proc. ICSE}, 2025.
+\bibitem[Zhao \textit{et al.}, 2024]{zhao2024} Xiaoyan Zhao, Yang Deng, Min Yang, Lingzhi Wang, Rui Zhang, Hong Cheng, Wai Lam, Ying Shen, and Ruifeng Xu. A comprehensive survey on relation extraction: Recent advances and new frontiers. \textit{ACM Computing Surveys}, 56(11):293:1--293:39, 2024.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,6 @@
+Relatório final, Knowledge and Language 2026/27 (Trindade e Bento)
+
+Para compilar no Overleaf com o template oficial do IJCAI (o mesmo da revisão de literatura):
+1. Carregar main.tex, fig_pipeline.pdf, reliability.png e consult_curve.png para o projeto do Overleaf.
+2. Usar o ijcai27.sty OFICIAL do template (o ijcai27.sty desta pasta é apenas um substituto local para compilar).
+3. Compilar com pdfLaTeX. As referências estão no próprio main.tex (sem BibTeX).
